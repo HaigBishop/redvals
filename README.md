@@ -211,5 +211,5 @@ This tool processes data from the Genome Taxonomy Database (GTDB). The GTDB data
 
 **Version:** 0.3.0 (2025-09-12)
 **Author:** Haig Bishop
-**Email:** haig.bishop@pg.canterbury.ac.nz
+**Email:** haigvbishop@gmail.com
 **GitHub:** https://github.com/HaigBishop/redvals
