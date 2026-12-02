@@ -96,11 +96,11 @@ red_distance, mrca_node_id = red_trees.dist_between_nodes("bac00000001", "RS_GCF
 ```
 
 ### Map Taxon Names to Nodes
-Given a taxon name (e.g. g__Escherichia) we can use get_distance_in_taxon(taxon_name) to get the RED distance between any pair of leaf nodes who's MRCA is the node representing that taxon. Before using get_distance_in_taxon(taxon_name) however, map_nodes_to_taxa(seqs_fasta) must be run, where seqs_fasta is a GTDB database FASTA file such as ssu_all_r226.fna.
+Given a taxon name (e.g. g__Escherichia) we can use get_distance_in_taxon(taxon_name) to get the RED distance between any pair of leaf nodes who's MRCA is the node representing that taxon. Before using get_distance_in_taxon(taxon_name) however, map_taxa_to_nodes(seqs_fasta) must be run, where seqs_fasta is a GTDB database FASTA file such as ssu_all_r226.fna.
 ```python
 # Running map_taxa_to_nodes may take 20-40 minutes
 red_trees.map_taxa_to_nodes("D:/16S_databases/ssu_all_r226.fna", 
-    save_result_path="./taxon_mappings/taxon_to_node_mapping_226.pkl")
+    save_result_path="./taxon_mappings/taxon_to_node_mapping_r226.pkl")
 # Then these are fast
 red_distance = red_trees.get_distance_in_taxon("p__Nitrospirota")
 s_terrae_node = red_trees.get_node_from_taxon_name("s__Spirillospora terrae")
@@ -109,7 +109,7 @@ s_terrae_node = red_trees.get_node_from_taxon_name("s__Spirillospora terrae")
 ### Load Pre-Computed Taxon Name Mappings
 If you previously ran map_taxa_to_nodes and saved the result, you can use load_taxa_to_node_mapping to quicky load taxon -> node mappings
 ```python
-red_trees.load_taxa_to_node_mapping("./taxon_mappings/taxon_to_node_mapping_226.pkl")
+red_trees.load_taxa_to_node_mapping("./taxon_mappings/taxon_to_node_mapping_r226.pkl")
 red_distance = red_trees.get_distance_in_taxon("p__Nitrospirota")
 s_terrae_node = red_trees.get_node_from_taxon_name("s__Spirillospora terrae")
 ```
@@ -134,7 +134,7 @@ bac120_tree = Phylo.read("./trees/bac120_r226.tree", "newick")
 
 # Print some info about the tree
 terminal_nodes = bac120_tree.get_terminals()
-nonterminal_nodes = arc53_tree.get_nonterminals()
+nonterminal_nodes = bac120_tree.get_nonterminals()
 print("5 leaf node names:", [node.name for node in terminal_nodes[:5]])
 print("5 internal node names:", [node.name for node in nonterminal_nodes[:5]])
 print("Number of leaf nodes:", len(terminal_nodes))
@@ -162,21 +162,22 @@ These files are Python pickle files, each containing a Bio.Phylo.Newick.Tree obj
 
 Example Usage:
 ```python
-from Bio import Phylo
 import pickle
 
 # Load the pickle file of decorated bacterial GTDB tree
-with open("./out/bac120_r226_decorated.pkl", "rb") as f:
+with open("./decorated_trees/bac120_r226_decorated.pkl", "rb") as f:
     decorated_bac120_tree = pickle.load(f)
 
-# Access a RED value using the tree
-node_520 = decorated_bac120_tree.get_node("bac00000520")
-print("RED value of 'bac00000520':", node_520.red_value)
+# redvals IDs are attributes on the nodes, so look them up by walking the tree
+for node in decorated_bac120_tree.find_clades():
+    if getattr(node, "redvals_id", None) == "bac00000520":
+        print("RED value of 'bac00000520':", node.red_value)
+        break
 ```
 
 ### Taxon to Node Mapping
- - `./taxon_mappings/taxon_to_node_mapping_220.pkl`
- - `./taxon_mappings/taxon_to_node_mapping_226.pkl`
+ - `./taxon_mappings/taxon_to_node_mapping_r220.pkl`
+ - `./taxon_mappings/taxon_to_node_mapping_r226.pkl`
 
 This file is a Python pickle file containing a dictionary which simply maps `taxon_name` to `redvals_id` where `redvals_id` is the ID of the node representing that clade. For example, "g__Escherichia" -> "bac00002631" or "p__Nitrospirota" -> "bac00079003". This is used for get_node_from_taxon_name() and get_distance_in_taxon().
 
