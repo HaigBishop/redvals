@@ -578,20 +578,24 @@ class RedTree:
                - p is the RED of its parent
                - d is the branch length to its parent
                - u is the average distance from the parent node to the leaves descended from this node
+            - If u is 0 (the node and all its leaves are at zero distance from its parent), the node gets its parent's RED value, as in PhyloRank
+        - The RED values of both trees are calculated before any node is decorated, so if anything fails the trees are left as they were
 
-        redecorate_ok - prevents errors from redecorating the trees. good for checking RED value validity
-        redecorate_difference_threshold - if old and new RED values are difference beyond redecorate_difference_threshold there will be warnings
+        redecorate_ok - allows recalculating the RED values of trees that are already decorated, replacing the old values. Good for checking RED value validity
+        redecorate_difference_threshold - a warning is printed for each node whose old and new RED values differ by at least this much
         """
         # Check if the trees are decorated
         if not redecorate_ok and self.is_decorated():
             raise ValueError("The trees are already decorated")
 
 
-        def decorate_tree_calc(tree, progress_bar):
+        def calculate_red_values(tree, progress_bar):
             """
-            Decorate a tree using the algorithm from Haig based on https://gtdb.ecogenomic.org/methods
+            Calculate the RED value of every node in a tree using the algorithm from Haig based on https://gtdb.ecogenomic.org/methods
+            It matches decorate_rel_dist() in PhyloRank (https://github.com/dparks1134/PhyloRank), which GTDB uses.
              - The postorder walk records each node's parent, number of leaves and mean distance to those leaves
              - The preorder walk then calculates each node's RED value from its parent's
+            Returns a dictionary mapping redvals IDs to RED values, without decorating any node.
             """
             
             # Calculate mean distances for all nodes ----------------------------------
@@ -616,10 +620,13 @@ class RedTree:
                     # Sum the mean distance through each sub clade, weighted by proportion of terminals
                     mean_distance = 0.0
                     for sub_clade in clade.clades:
+                        # Every branch below the root needs a length
+                        if sub_clade.branch_length is None:
+                            raise ValueError(f"Node {sub_clade.redvals_id} has no branch length, so RED values cannot be calculated")
                         sub_clade_component = mean_distances_dict[sub_clade.redvals_id] + sub_clade.branch_length
                         mean_distance += (num_terminals_dict[sub_clade.redvals_id] / num_terminals) * sub_clade_component
                         # Record the parent of the sub clade
-                        parent_dict[sub_clade.redvals_id] = clade
+                        parent_dict[sub_clade.redvals_id] = clade.redvals_id
                     mean_distances_dict[clade.redvals_id] = mean_distance
 
                 if progress_bar:
@@ -633,15 +640,16 @@ class RedTree:
 
 
 
-            # Decorate all nodes with RED values ----------------------
+            # Calculate RED values for all nodes ----------------------
             # Get all nodes
             all_nodes = list(tree.find_clades(order="preorder"))
 
             # Setup progress bar if requested
             if progress_bar:
-                pbar = tqdm(total=len(all_nodes), desc="Decorating tree", unit="nodes")
-            
-            # Traverse the whole tree's nodes in DFS, so each parent is decorated before its children
+                pbar = tqdm(total=len(all_nodes), desc="Calculating RED values", unit="nodes")
+
+            # Traverse the whole tree's nodes in DFS, so each parent's RED value is calculated before its children's
+            red_values = {}
             for i, node in enumerate(all_nodes):
 
                 # If root node
@@ -656,74 +664,31 @@ class RedTree:
 
                 # Internal node
                 else:
-                    # Get the parent node
-                    parent_node = parent_dict[node.redvals_id]
-
                     # Calculate RED value ----------------------
                     #  p + (d/u) × (1 – p), where:
                     #     - p is the RED of its parent
                     #     - d is the branch length to its parent
                     #     - u is the average distance from the parent node to the leaves descended from this node
 
-                    # p - Get RED value of its parent 
-                    parent_red_val = parent_node.red_value
-                    
-                    # d - Get length to parent 
+                    # p - Get RED value of its parent (calculated earlier in the preorder walk)
+                    parent_red_val = red_values[parent_dict[node.redvals_id]]
+
+                    # d - Get length to parent
                     length_to_parent = node.branch_length
 
-                    # # u - Get mean distance to all descendent leaf nodes
+                    # u - Get mean distance from the parent to all descendent leaf nodes
                     mean_length_all_leaves = mean_distances_dict[node.redvals_id] + length_to_parent
 
                     # Calculate the RED value
-                    red_val = parent_red_val + (length_to_parent / mean_length_all_leaves) * (1.0 - parent_red_val)
-
-
-
-                # Assign the RED value ------------------
-
-                # Before assigning the RED value, check if it is already decorated
-                if hasattr(node, 'red_value'):
-                    # If we are okay with redecorating, just do it
-                    if redecorate_ok:
-
-                        # If they are sufficiently different
-                        is_different = abs(node.red_value - red_val) >= redecorate_difference_threshold
-                        if is_different:
-                            # Print information/warning
-                            print(f"WARNING: Internal node {node.redvals_id} already decorated with a DIFFERENT RED value. Old: {node.red_value}, New: {red_val}. Replacing.")
-
-
-                        # Assign RED value and RED distance
-                        node.red_value, node.red_distance = red_val, (1 - red_val) * 2
-
-                    # If we are NOT okay with redecorating
+                    if mean_length_all_leaves != 0:
+                        red_val = parent_red_val + (length_to_parent / mean_length_all_leaves) * (1.0 - parent_red_val)
                     else:
-                        # If they are sufficiently different
-                        is_different = abs(node.red_value - red_val) >= redecorate_difference_threshold
-                        if is_different:
-                            # Ignore (and dont relabel)
-                            # pass
+                        # u is 0 when the node and all its leaves are at zero distance from the parent.
+                        # The node then sits at its parent's position, so it gets the parent's RED value (as PhyloRank does)
+                        red_val = parent_red_val
 
-                            # Print warning (and dont relabel)
-                            print(f"WARNING: Internal node {node.redvals_id} already decorated with a DIFFERENT RED value. Old: {node.red_value}, New: {red_val}. Skipping.")
-
-                            # Raise an error
-                            # raise ValueError(f"WARNING: Internal node {node.redvals_id} already decorated with a DIFFERENT RED value. Old: {node.red_value}, New: {red_val}. {"Skipping." if not redecorate_ok else "Replacing."}")
-
-                        # They are the same
-                        else:
-                            # Ignore (and dont relabel)
-                            # pass
-
-                            # Print warning (and dont relabel)
-                            print(f"WARNING: Internal node {node.redvals_id} already decorated. Skipping.")
-
-                            # Raise an error
-                            # raise ValueError(f"WARNING: Internal node {node.redvals_id} already decorated.)
-
-                else:
-                    # Assign the RED value and RED distance
-                    node.red_value, node.red_distance = red_val, (1 - red_val) * 2
+                # Record the RED value
+                red_values[node.redvals_id] = red_val
 
                 # Update progress bar if enabled
                 if progress_bar:
@@ -731,28 +696,30 @@ class RedTree:
                     # Add percentage complete to description
                     if i % 100 == 0 or i == len(all_nodes) - 1:
                         percent = ((i + 1) / len(all_nodes)) * 100
-                        pbar.set_description(f"Decorating... ({percent:.1f}%)")
-                    
+                        pbar.set_description(f"Calculating RED values... ({percent:.1f}%)")
+
             # Close progress bar
             if progress_bar:
                 pbar.close()
 
+            return red_values
 
-        # Decorate Archaeal tree
-        print(f"Decorating the archaeal tree with calculated RED values...")
-        decorate_tree_calc(self.arc_tree, progress_bar)
 
-        # Check that all archaeal nodes are now decorated
-        if not self.check_decorated(check_arc=True, check_bac=False):
-            raise ValueError("The trees were failed to be decorated properly.")
+        # Calculate the RED values for both trees before decorating either, so that if anything fails both trees are left as they were
+        print("Calculating RED values for the archaeal tree...")
+        arc_red_values = calculate_red_values(self.arc_tree, progress_bar)
+        print("Calculating RED values for the bacterial tree...")
+        bac_red_values = calculate_red_values(self.bac_tree, progress_bar)
 
-        # Decorate Bacterial tree
-        print(f"Decorating the bacterial tree with calculated RED values...")
-        decorate_tree_calc(self.bac_tree, progress_bar)
-
-        # Check that all bacterial nodes are now decorated
-        if not self.check_decorated(check_arc=False, check_bac=True):
-             raise ValueError("The trees were failed to be decorated properly.")
+        # Decorate both trees (every node has a RED value by now)
+        for tree, red_values in [(self.arc_tree, arc_red_values), (self.bac_tree, bac_red_values)]:
+            for node in tree.find_clades():
+                red_val = red_values[node.redvals_id]
+                # If the node already has a RED value (when redecorating), warn if the new one is sufficiently different
+                if hasattr(node, 'red_value') and abs(node.red_value - red_val) >= redecorate_difference_threshold:
+                    print(f"WARNING: Node {node.redvals_id} already decorated with a DIFFERENT RED value. Old: {node.red_value}, New: {red_val}. Replacing.")
+                # Assign the RED value and RED distance
+                node.red_value, node.red_distance = red_val, (1 - red_val) * 2
 
         # If we have reached here, both trees were decorated successfully
         print("Both trees successfully decorated with RED values")

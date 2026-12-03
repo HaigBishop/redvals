@@ -130,9 +130,11 @@ class TestDecorateFromCalc:
     # Worked by hand. X's mean distance to its leaves is (1 + 3) / 2 = 2, so from Y through X to A or B is 1 + 2 = 3 on average.
     #  - With two children, Y's mean distance is (2 * 3 + 1) / 3 = 7/3, so Y is 2 / (2 + 7/3) = 6/13 and X is 6/13 + 1 / (1 + 2) * (1 - 6/13) = 25/39
     #  - With a third child E, Y's mean distance is (2 * 3 + 1 + 4) / 4 = 11/4, so Y is 2 / (2 + 11/4) = 8/19 and X is 8/19 + 1 / (1 + 2) * (1 - 8/19) = 35/57
+    #  - With X, A and B at zero distance from Y, Y's mean distance is (2 * 0 + 1) / 3 = 1/3, so Y is 1 / (1 + 1/3) = 3/4, and X (d = u = 0) takes Y's RED value
     @pytest.mark.parametrize("bac_newick, y_red_value, x_red_value", [
         (SMALL_BAC_NEWICK, 6 / 13, 25 / 39),
         ("(((A:1,B:3)X:1,C:1,E:4)Y:2,D:1)R;", 8 / 19, 35 / 57),
+        ("(((A:0,B:0)X:0,C:1)Y:1,D:1)R;", 3 / 4, 3 / 4),
     ])
     def test_hand_worked_trees(self, tmp_path, bac_newick, y_red_value, x_red_value):
         """Test calculated RED values against small trees worked by hand"""
@@ -146,6 +148,15 @@ class TestDecorateFromCalc:
         assert bac_tree.find_any(name="Y").red_value == pytest.approx(y_red_value)
         assert bac_tree.find_any(name="X").red_value == pytest.approx(x_red_value)
         assert bac_tree.find_any(name="X").red_distance == pytest.approx(2 * (1 - x_red_value))
+
+    def test_missing_branch_length_raises(self, tmp_path):
+        """Test that a missing branch length raises an error and leaves both trees undecorated"""
+        red_trees = make_small_red_trees(tmp_path, bac_newick="(((A,B:3)X:1,C:1)Y:2,D:1)R;")
+        with pytest.raises(ValueError, match="no branch length"):
+            red_trees.decorate_from_calc(progress_bar=False)
+        # The archaeal tree is calculated first, but is not decorated either
+        assert not any(hasattr(node, "red_value") for node in red_trees.get_nodes())
+        assert not red_trees.is_decorated()
 
 
 class TestDecorateFromTsv:
