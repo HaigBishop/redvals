@@ -14,7 +14,7 @@ The module contains two main classes:
 
 Features:
     - Load and parse GTDB phylogenetic trees in Newick format
-    - Decorate trees with RED values from TSV files
+    - Decorate trees with RED values, calculated from branch lengths or read from TSV files
     - Save and load decorated trees using pickle format
     - Convert between different node identifier formats (GTDB IDs and redvals IDs)
     - Calculate RED distances between any two nodes
@@ -58,9 +58,9 @@ class RedTree:
     """
     A class representing both the bacterial and archaeal GTDB phylogenetic trees, with RED values.
 
-    Decoration of the trees is done using the decorate_from_tsv() method. In this process, every node in both trees is assigned the following attributes:
+    Decoration of the trees is done using the decorate_from_calc() or decorate_from_tsv() method. In this process, every node in both trees is assigned the following attributes:
       RED Value (red_value):
-        - For any nodeX, nodeX.red_value is the RED value of the nodeX, directly derived from the TSV file.
+        - For any nodeX, nodeX.red_value is the RED value of the nodeX, calculated from the branch lengths or read from the TSV file.
       RED Distance (red_distance):
         - For any nodeX, nodeX.red_distance is the RED distance between any two descendants of nodeX for which their MRCA is nodeX, calculated as 2 * (1 - nodeX.red_value).
     """
@@ -568,13 +568,13 @@ class RedTree:
         """
         Decorate the trees (with RED values) by calculating RED values.
 
-        - The root of the tree have RED of 0.0
+        - The root of the tree has a RED value of 0.0
         - Leaf nodes have a RED value of 1.0
         - For internal nodes, the RED value is linearly interpolated from the branch lengths comprising its lineage, as defined by:
             - p + (d/u) × (1 – p), where:
                - p is the RED of its parent
                - d is the branch length to its parent
-               - u is the average branch length from the parent node to all extant taxa descendant
+               - u is the average distance from the parent node to the leaves descended from this node
 
         redecorate_ok - prevents errors from redecorating the trees. good for checking RED value validity
         redecorate_difference_threshold - if old and new RED values are difference beyond redecorate_difference_threshold there will be warnings
@@ -587,6 +587,8 @@ class RedTree:
         def decorate_tree_calc(tree, progress_bar):
             """
             Decorate a tree using the algorithm from Haig based on https://gtdb.ecogenomic.org/methods
+             - The postorder walk records each node's parent, number of leaves and mean distance to those leaves
+             - The preorder walk then calculates each node's RED value from its parent's
             """
             
             # Calculate mean distances for all nodes ----------------------------------
@@ -595,24 +597,27 @@ class RedTree:
                 pbar1 = tqdm(total=len(clades_to_iterate), desc="Calculating mean lineage distances", unit="nodes")
 
             mean_distances_dict = {}
+            num_terminals_dict = {}
+            parent_dict = {}
             # Traverse the tree in *reverse* DFS, calculating mean distances for each clade
             for i, clade in enumerate(clades_to_iterate):
 
                 # If it is a leaf node, the mean distance is 0.0
                 if clade.is_terminal():
+                    num_terminals_dict[clade.redvals_id] = 1
                     mean_distances_dict[clade.redvals_id] = 0.0
                 else:
-                    # Internal node: Get mean distance for each branch
-                    sub_clade_1, sub_clade_2 = tuple(clade.clades)
-                    # Number of leaf nodes from each clade
-                    num_terminals_sub_clade_1 = sub_clade_1.count_terminals() # Clade 1
-                    num_terminals_sub_clade_2 = sub_clade_2.count_terminals() # Clade 2
-                    num_terminals = num_terminals_sub_clade_1 + num_terminals_sub_clade_2 # Both clades
-                    # Get mean distances for each sub clade
-                    sub_clade_1_component = (mean_distances_dict[sub_clade_1.redvals_id] + sub_clade_1.branch_length)
-                    sub_clade_2_component = (mean_distances_dict[sub_clade_2.redvals_id] + sub_clade_2.branch_length)
-                    # Sum weighted by proportion of terminals
-                    mean_distances_dict[clade.redvals_id] = ((num_terminals_sub_clade_1 / num_terminals) * sub_clade_1_component) + ((num_terminals_sub_clade_2 / num_terminals) * sub_clade_2_component)
+                    # Internal node: Number of leaf nodes below it (its sub clades were visited first)
+                    num_terminals = sum(num_terminals_dict[sub_clade.redvals_id] for sub_clade in clade.clades)
+                    num_terminals_dict[clade.redvals_id] = num_terminals
+                    # Sum the mean distance through each sub clade, weighted by proportion of terminals
+                    mean_distance = 0.0
+                    for sub_clade in clade.clades:
+                        sub_clade_component = mean_distances_dict[sub_clade.redvals_id] + sub_clade.branch_length
+                        mean_distance += (num_terminals_dict[sub_clade.redvals_id] / num_terminals) * sub_clade_component
+                        # Record the parent of the sub clade
+                        parent_dict[sub_clade.redvals_id] = clade
+                    mean_distances_dict[clade.redvals_id] = mean_distance
 
                 if progress_bar:
                     pbar1.update(1)
@@ -628,52 +633,34 @@ class RedTree:
             # Decorate all nodes with RED values ----------------------
             # Get all nodes
             all_nodes = list(tree.find_clades(order="preorder"))
-            # The number of internal nodes in half minus 1
-            num_internal_nodes = int((len(all_nodes) - 1) / 2)
 
             # Setup progress bar if requested
-            # Progress bar is only for internal nodes, because leaf nodes are instant
             if progress_bar:
-                pbar = tqdm(total=num_internal_nodes, desc="Decorating tree", unit="nodes")
+                pbar = tqdm(total=len(all_nodes), desc="Decorating tree", unit="nodes")
             
-            # Traverse the whole tree's nodes in DFS
-            i = 0
-            for node in all_nodes:
+            # Traverse the whole tree's nodes in DFS, so each parent is decorated before its children
+            for i, node in enumerate(all_nodes):
 
                 # If root node
                 if node == tree.root:
-                    is_internal_node = False
                     # RED value of root is 0.0
                     red_val = 0.0
 
                 # If leaf node
                 elif node.is_terminal():
-                    is_internal_node = False
                     # RED value of leaves are 1.0
                     red_val = 1.0
 
                 # Internal node
                 else:
-                    is_internal_node = True
-                        
-                    # Get the path of nodes from the root node to this node (excluding the root clade)
-                    path_from_root = tree.get_path(node)
-
-                    # If len(path) is 1, this node is a direct child of the root node
-                    if len(path_from_root) == 1:
-                        # Parent is the root node
-                        parent_node = tree.root
-
-                    # Not the root node
-                    else:
-                        # Get the parent node
-                        parent_node = path_from_root[-2]
+                    # Get the parent node
+                    parent_node = parent_dict[node.redvals_id]
 
                     # Calculate RED value ----------------------
                     #  p + (d/u) × (1 – p), where:
                     #     - p is the RED of its parent
                     #     - d is the branch length to its parent
-                    #     - u is the average branch length from the parent node to all extant taxa descendant
+                    #     - u is the average distance from the parent node to the leaves descended from this node
 
                     # p - Get RED value of its parent 
                     parent_red_val = parent_node.red_value
@@ -736,13 +723,11 @@ class RedTree:
                     node.red_value, node.red_distance = red_val, (1 - red_val) * 2
 
                 # Update progress bar if enabled
-                # (plus we only update for internal nodes, because leaf nodes are fast)
-                if progress_bar and is_internal_node:
-                    i += 1
+                if progress_bar:
                     pbar.update(1)
                     # Add percentage complete to description
-                    if i % 100 == 0 or i == num_internal_nodes - 1:
-                        percent = (i / num_internal_nodes) * 100
+                    if i % 100 == 0 or i == len(all_nodes) - 1:
+                        percent = ((i + 1) / len(all_nodes)) * 100
                         pbar.set_description(f"Decorating... ({percent:.1f}%)")
                     
             # Close progress bar

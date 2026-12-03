@@ -31,7 +31,7 @@ This loads original Newick trees with no RED values. Also assigns 'redvals IDs' 
 red_trees = RedTree("trees/bac120_r226.tree", "trees/ar53_r226.tree")
 ```
 
-### Decorate Trees (by calculating RED values - takes 30-60 minutes)
+### Decorate Trees (by calculating RED values - takes a few seconds)
 
 This calculates and adds RED values and RED distances to every node in both trees.
 
@@ -48,7 +48,7 @@ red_trees.decorate_from_tsv("red_values/gtdbtk_r226_bac120.tsv", "red_values/gtd
 ```
 
 ### Write Decorated Trees
-This saves the trees with the RED values and distances as .pkl files, avoiding repetition of the time-consuming decoration process.
+This saves the decorated trees, with their redvals IDs, RED values and RED distances, as .pkl files. Decorating takes only a few seconds, so this is mainly for keeping or sharing a fixed copy of the decorated trees.
 ```python
 red_trees.write_decorated_trees("decorated_trees/bac120_r226_decorated.pkl", "decorated_trees/ar53_r226_decorated.pkl")
 ```
