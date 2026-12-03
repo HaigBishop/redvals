@@ -41,11 +41,13 @@ red_trees.decorate_from_calc()
 
 ### Decorate Trees from TSVs (takes 30-90 minutes)
 
-This adds RED values and RED distances to every node in both trees. The values are precomputed from TSV files that originate from the GTDB-tk package. Although due to differences in tree rootings, it is recommended to calculate RED values from scratch using decorate_from_calc().
+This adds RED values and RED distances to every node in both trees. The values are precomputed from TSV files that originate from the GTDB-tk package. Because the trees those values were computed on can be rooted differently, it is recommended to calculate RED values from scratch using decorate_from_calc().
 
 ```python
 red_trees.decorate_from_tsv("red_values/gtdbtk_r226_bac120.tsv", "red_values/gtdbtk_r226_ar53.tsv")
 ```
+
+With release 226 this raises an error, so use decorate_from_calc() instead. The archaeal TSV implies a different root from the archaeal tree, so two internal nodes near the root get no RED value from it. Whenever a node gets no RED value, `decorate_from_tsv()` raises an error and leaves both trees undecorated, so `decorate_from_calc()` can still be used on the same RedTree. The `fill_missing_red` argument gives such nodes a fixed RED value instead, but that value can be far from their real ones (see the docstring). When several rows of a TSV give one node different RED values, as happens for one node in the release 226 archaeal TSV, the first of those rows is kept.
 
 ### Write Decorated Trees
 This saves the decorated trees, with their redvals IDs, RED values and RED distances, as .pkl files. Decorating takes only a few seconds, so this is mainly for keeping or sharing a fixed copy of the decorated trees.

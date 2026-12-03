@@ -146,3 +146,62 @@ class TestDecorateFromCalc:
         assert bac_tree.find_any(name="Y").red_value == pytest.approx(y_red_value)
         assert bac_tree.find_any(name="X").red_value == pytest.approx(x_red_value)
         assert bac_tree.find_any(name="X").red_distance == pytest.approx(2 * (1 - x_red_value))
+
+
+class TestDecorateFromTsv:
+    @pytest.fixture
+    def red_trees_and_tsv_paths(self, tmp_path):
+        """Make the small RedTree and write TSVs for it, with no row for X (the MRCA of A and B)"""
+        bac_tsv_path = tmp_path / "bac.tsv"
+        arc_tsv_path = tmp_path / "arc.tsv"
+        bac_tsv_path.write_text("A\t1.0\nB\t1.0\nC\t1.0\nD\t1.0\nA|D\t0.0\nA|C\t0.5\n")
+        arc_tsv_path.write_text("H\t1.0\nI\t1.0\nH|I\t0.0\n")
+        return make_small_red_trees(tmp_path), str(bac_tsv_path), str(arc_tsv_path)
+
+    def test_missing_red_value_raises(self, red_trees_and_tsv_paths):
+        """Test that a node with no RED value in the TSV raises an error and leaves both trees undecorated"""
+        red_trees, bac_tsv_path, arc_tsv_path = red_trees_and_tsv_paths
+        with pytest.raises(ValueError, match="fill_missing_red"):
+            red_trees.decorate_from_tsv(bac_tsv_path, arc_tsv_path, progress_bar=False)
+        # The archaeal TSV is complete and read first, but no node in either tree is decorated
+        assert not any(hasattr(node, "red_value") for node in red_trees.get_nodes())
+        assert not red_trees.is_decorated()
+
+    def test_calc_after_failed_tsv(self, red_trees_and_tsv_paths):
+        """Test that decorate_from_calc() on the same RedTree after a failed decorate_from_tsv() gives the calculated RED values only"""
+        red_trees, bac_tsv_path, arc_tsv_path = red_trees_and_tsv_paths
+        with pytest.raises(ValueError):
+            red_trees.decorate_from_tsv(bac_tsv_path, arc_tsv_path, progress_bar=False)
+        red_trees.decorate_from_calc(progress_bar=False)
+        # Y has the calculated value (see TestDecorateFromCalc), not the TSV's 0.5
+        assert red_trees.bac_tree.find_any(name="Y").red_value == pytest.approx(6 / 13)
+        assert red_trees.bac_tree.find_any(name="X").red_value == pytest.approx(25 / 39)
+
+    @pytest.mark.parametrize("y_rows, kept_red_value", [
+        ("A|C\t0.5\nB|C\t0.6\n", 0.5),
+        ("B|C\t0.6\nA|C\t0.5\n", 0.6),
+    ])
+    def test_conflicting_red_values_keep_first(self, tmp_path, y_rows, kept_red_value):
+        """Test that when two rows give one node (Y, the MRCA of A|C and of B|C) different RED values, the first row is kept"""
+        red_trees = make_small_red_trees(tmp_path)
+        bac_tsv_path = tmp_path / "bac.tsv"
+        arc_tsv_path = tmp_path / "arc.tsv"
+        bac_tsv_path.write_text("A\t1.0\nB\t1.0\nC\t1.0\nD\t1.0\nA|D\t0.0\nA|B\t0.7\n" + y_rows)
+        arc_tsv_path.write_text("H\t1.0\nI\t1.0\nH|I\t0.0\n")
+        red_trees.decorate_from_tsv(str(bac_tsv_path), str(arc_tsv_path), progress_bar=False)
+        assert red_trees.bac_tree.find_any(name="Y").red_value == kept_red_value
+
+    def test_fill_missing_red_out_of_range_raises(self, red_trees_and_tsv_paths):
+        """Test that a fill value that is not a RED value raises an error"""
+        red_trees, bac_tsv_path, arc_tsv_path = red_trees_and_tsv_paths
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            red_trees.decorate_from_tsv(bac_tsv_path, arc_tsv_path, progress_bar=False, fill_missing_red=1.5)
+
+    def test_fill_missing_red(self, red_trees_and_tsv_paths):
+        """Test that fill_missing_red gives its RED value to the nodes missing from the TSV, and only to them"""
+        red_trees, bac_tsv_path, arc_tsv_path = red_trees_and_tsv_paths
+        red_trees.decorate_from_tsv(bac_tsv_path, arc_tsv_path, progress_bar=False, fill_missing_red=0.8)
+        assert red_trees.is_decorated()
+        assert red_trees.bac_tree.find_any(name="X").red_value == 0.8
+        assert red_trees.bac_tree.find_any(name="X").red_distance == pytest.approx(0.4)
+        assert red_trees.bac_tree.find_any(name="Y").red_value == 0.5

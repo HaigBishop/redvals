@@ -387,7 +387,7 @@ class RedTree:
         - have a .red_distance attribute for every node
         - have a .redvals_id attribute for every node
 
-        Returns True if the trees are decorated.
+        Returns True if the trees are decorated. Otherwise prints a warning describing the undecorated nodes and returns False.
         """
 
         # Determine which nodes need to be checked
@@ -420,34 +420,30 @@ class RedTree:
                     print(f"    - gtdb_id (name): MISSING or empty")
                 print(f"    - Has red_value: {hasattr(node, 'red_value')}")
                 print(f"    - Has red_distance: {hasattr(node, 'red_distance')}")
-            
-            # In this case we prompt the user giving them the option to ignore this
-            prompt = "This may have been caused by a known issue with GTDB r226 data (see the redvals README.md for info). \nWould you like to ignore this and assign a default RED value of 0.8 to the undecorated nodes? (y/n): "
-            user_response = input(prompt)
-            if user_response.lower() == "y":
-                # Set the missing RED values to 0.8
-                print("Setting RED value to 0.8 for all undecorated nodes...")
-                for node in undecorated_nodes:
-                    node.red_value = 0.8
-                    node.red_distance = (1 - 0.8) * 2
- 
-                # Pretend that didn't happen, lol
-                return True
-            else:
-                # Face the truth, lol
-                return False
+            return False
 
         return True
     
-    def decorate_from_tsv(self, bac_red_values_path=None, arc_red_values_path=None, progress_bar=True):
+    def decorate_from_tsv(self, bac_red_values_path=None, arc_red_values_path=None, progress_bar=True, fill_missing_red=None):
         """
         Decorate the trees (with RED values) from TSV files containing RED values.
+
+        - Each row of a TSV file gives the RED value of a leaf ('A') or of the MRCA of two leaves ('A|B')
+        - If several rows give one node different RED values, the first of those rows in the file is kept
+        - If any node gets no RED value, a ValueError is raised, unless fill_missing_red is given
+        - Both TSV files are read before any node is decorated, so if anything fails the trees are left undecorated
+
+        fill_missing_red - if given, nodes that get no RED value from the TSV files are given this RED value instead of raising an error.
+            Use with care, because a fixed value can be far from a node's real RED value. For example, the two archaeal nodes missing from the GTDB r226 TSV are near the root, where decorate_from_calc() gives them RED distances of about 1.8, but a fill value of 0.8 gives them 0.4.
         """
         # If no paths are provided, use the default paths
         if bac_red_values_path is None:
             bac_red_values_path = BAC_RED_VALUES_PATH
         if arc_red_values_path is None:
             arc_red_values_path = ARC_RED_VALUES_PATH
+        # Check the fill value is a RED value
+        if fill_missing_red is not None and not 0.0 <= fill_missing_red <= 1.0:
+            raise ValueError(f"fill_missing_red must be between 0 and 1, not {fill_missing_red}")
         # Check if the trees are decorated
         if self.is_decorated():
             raise ValueError("The trees are already decorated")
@@ -457,7 +453,11 @@ class RedTree:
         if not os.path.exists(arc_red_values_path):
             raise FileNotFoundError(f"Archaeal RED values file not found at {arc_red_values_path}")
 
-        def decorate_tree_tsv(red_values_path, tree, progress_bar=False):
+        def read_red_values_tsv(red_values_path, tree, domain_name, progress_bar=False):
+            """
+            Read the RED value of every node in a tree from a TSV file, filling or raising an error for any node it misses.
+            Returns a dictionary mapping redvals IDs to RED values, without decorating any node.
+            """
             # Read the TSV file
             red_values_df = pd.read_csv(red_values_path, sep="\t", header=None, names=["nodes", "RED"])
             
@@ -472,22 +472,21 @@ class RedTree:
             root_node_column = root_row['nodes']
             if '|' not in root_node_column:
                 print(f"WARNING: Could not determine root from TSV file: row with minimum RED value is not an internal node for {os.path.basename(red_values_path)}.")
-            leaf_ids = root_node_column.split('|')
-            leaf_node_1 = self.get_node(leaf_ids[0])
-            leaf_node_2 = self.get_node(leaf_ids[1])
-            tsv_root_node = tree.common_ancestor(leaf_node_1, leaf_node_2)
-            if tsv_root_node != tree.root:
-                print(f"WARNING: Root node mismatch in {os.path.basename(red_values_path)}: tree root is {tree.root.redvals_id}, but TSV implies root is {tsv_root_node.redvals_id}.")
+            else:
+                leaf_ids = root_node_column.split('|')
+                leaf_node_1 = self.get_node(leaf_ids[0])
+                leaf_node_2 = self.get_node(leaf_ids[1])
+                tsv_root_node = tree.common_ancestor(leaf_node_1, leaf_node_2)
+                if tsv_root_node != tree.root:
+                    print(f"WARNING: Root node mismatch in {os.path.basename(red_values_path)}: tree root is {tree.root.redvals_id}, but TSV implies root is {tsv_root_node.redvals_id}.")
 
-            # Randomly shuffle rows of the DataFrame
-            red_values_df = red_values_df.sample(frac=1).reset_index(drop=True)
-            
             # Setup progress bar if requested
             if progress_bar:
                 total_rows = len(red_values_df)
-                pbar = tqdm(total=total_rows, desc="Decorating tree", unit="nodes")
-            
-            # For every RED value in the DataFrame
+                pbar = tqdm(total=total_rows, desc="Reading RED values", unit="nodes")
+
+            # For every RED value in the DataFrame, in the order of the file
+            red_values = {}
             for i, (_, row) in enumerate(red_values_df.iterrows(), 1):
                 node_column = row["nodes"]
                 red_value = row["RED"]
@@ -498,14 +497,8 @@ class RedTree:
                     if red_value != 1.0:
                         raise ValueError(f"RED value for leaf node '{node_column}' is not 1.0")
                     # Get the node
-                    leaf_node = self.get_node(node_column)
-                    # Before assigning the RED value, check if it is already decorated
-                    if hasattr(leaf_node, 'red_value'):
-                        print(f"WARNING: Leaf node {leaf_node.redvals_id} ({node_column}) already decorated. Skipping.")
-                    else:
-                        # Assign the RED value and RED distance
-                        leaf_node.red_value, leaf_node.red_distance = red_value, (1 - red_value) * 2
-                
+                    node = self.get_node(node_column)
+
                 # If the node column has two leaf nodes
                 else:
                     # Get the two leaf nodes
@@ -514,46 +507,56 @@ class RedTree:
                     leaf_node_1 = self.get_node(leaf_nodes[0])
                     leaf_node_2 = self.get_node(leaf_nodes[1])
                     # Get the MRCA
-                    mrca_node = tree.common_ancestor(leaf_node_1, leaf_node_2)
+                    node = tree.common_ancestor(leaf_node_1, leaf_node_2)
                     # Check that the MRCA is not None
-                    if mrca_node is None:
+                    if node is None:
                         raise ValueError(f"MRCA for pair of leaf nodes '{node_column}' is not found")
-                    # Before assigning the RED value, check if it is already decorated
-                    if hasattr(mrca_node, 'red_value'):
-                        if mrca_node.red_value != red_value:
-                            print(f"WARNING: MRCA node {mrca_node.redvals_id} (from '{node_column}') already decorated with a DIFFERENT RED value. Old: {mrca_node.red_value}, New: {red_value}. Skipping.")
-                        else:
-                            print(f"WARNING: MRCA node {mrca_node.redvals_id} (from '{node_column}') already decorated. Skipping.")
+
+                # Keep the first RED value the file gives each node
+                if node.redvals_id in red_values:
+                    if red_values[node.redvals_id] != red_value:
+                        print(f"WARNING: Node {node.redvals_id} (from '{node_column}') was given a DIFFERENT RED value by an earlier row. Kept: {red_values[node.redvals_id]}, ignored: {red_value}.")
                     else:
-                        # Assign the RED value and RED distance
-                        mrca_node.red_value, mrca_node.red_distance = red_value, (1 - red_value) * 2
-                
+                        print(f"WARNING: Node {node.redvals_id} (from '{node_column}') was given the same RED value by an earlier row.")
+                else:
+                    red_values[node.redvals_id] = red_value
+
                 # Update progress bar if enabled
                 if progress_bar:
                     pbar.update(1)
                     # Add percentage complete to description
                     if i % 100 == 0 or i == total_rows:
                         percent = (i / total_rows) * 100
-                        pbar.set_description(f"Decorating... ({percent:.1f}%)")
-            
+                        pbar.set_description(f"Reading RED values... ({percent:.1f}%)")
+
             # Close progress bar
             if progress_bar:
                 pbar.close()
-        
-        # Decorate both trees
-        print(f"Decorating the archaeal tree with RED values from {arc_red_values_path}...")
-        decorate_tree_tsv(arc_red_values_path, self.arc_tree, progress_bar=progress_bar)
 
-        # Check that all archaeal nodes are now decorated
-        if not self.check_decorated(check_arc=True, check_bac=False):
-            raise ValueError("The trees were failed to be decorated properly. This is a known issue with GTDB r226. See the redvals README.md.")
+            # Find any nodes the TSV file missed
+            missing_ids = [node.redvals_id for node in tree.find_clades() if node.redvals_id not in red_values]
+            if missing_ids:
+                # Without a fill value, raise an error (before any node is decorated)
+                if fill_missing_red is None:
+                    raise ValueError(f"{len(missing_ids)} {domain_name} nodes got no RED value from {red_values_path} ({', '.join(missing_ids[:5])}), so no nodes were decorated. Use decorate_from_calc() instead, or pass fill_missing_red to give them a fixed RED value.")
+                # Otherwise give them the fill value
+                print(f"WARNING: {len(missing_ids)} {domain_name} nodes got no RED value from {os.path.basename(red_values_path)} ({', '.join(missing_ids[:5])}). Setting their RED value to {fill_missing_red}.")
+                for redvals_id in missing_ids:
+                    red_values[redvals_id] = fill_missing_red
 
-        print(f"Decorating the bacterial tree with RED values from {bac_red_values_path}...")
-        decorate_tree_tsv(bac_red_values_path, self.bac_tree, progress_bar=progress_bar)
+            return red_values
 
-        # Check that all bacterial nodes are now decorated
-        if not self.check_decorated(check_arc=False, check_bac=True):
-             raise ValueError("The trees were failed to be decorated properly.")
+        # Read the RED values for both trees before decorating either, so that if anything fails both trees are left undecorated
+        print(f"Reading RED values for the archaeal tree from {arc_red_values_path}...")
+        arc_red_values = read_red_values_tsv(arc_red_values_path, self.arc_tree, "archaeal", progress_bar=progress_bar)
+        print(f"Reading RED values for the bacterial tree from {bac_red_values_path}...")
+        bac_red_values = read_red_values_tsv(bac_red_values_path, self.bac_tree, "bacterial", progress_bar=progress_bar)
+
+        # Decorate both trees (every node has a RED value by now)
+        for tree, red_values in [(self.arc_tree, arc_red_values), (self.bac_tree, bac_red_values)]:
+            for node in tree.find_clades():
+                red_value = red_values[node.redvals_id]
+                node.red_value, node.red_distance = red_value, (1 - red_value) * 2
 
         # If we have reached here, both trees were decorated successfully
         print("Both trees successfully decorated with RED values")
